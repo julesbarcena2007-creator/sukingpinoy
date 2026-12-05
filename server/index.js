@@ -1639,6 +1639,6 @@ app.use((error, _request, response, next) => {
 
 await mkdir(uploadDirectory, { recursive: true });
 await mkdir(profileUploadDirectory, { recursive: true });
-app.listen(serverPort, '127.0.0.1', () => {
-  console.log(`API server listening on http://127.0.0.1:${serverPort}`);
+app.listen(serverPort, '0.0.0.0', () => {
+  console.log(`API server listening on port ${serverPort}`);
 });
