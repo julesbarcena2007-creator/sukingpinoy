@@ -34,17 +34,13 @@ function Buy({
   const [expandedPromoId, setExpandedPromoId] = useState(null);
   const [promoSelections, setPromoSelections] = useState({});
 
-  const catalogItems = [
-    ...items.map((item) => ({ ...item, isPromo: false, catalogKey: `product:${item.id}` })),
-    ...deals.filter((deal) => deal.isAvailable).map((deal) => ({
-      ...deal,
-      dealId: deal.id,
-      id: `promo-${deal.id}`,
-      isPromo: true,
-      catalogKey: `promo:${deal.id}`,
-      variants: deal.variants || [],
-    })),
-  ].sort((first, second) =>
+  const catalogItems = items.map((item) => ({
+    ...item,
+    catalogKey: `product:${item.id}`,
+    promotions: deals.filter(
+      (deal) => String(deal.productId) === String(item.id) && deal.isAvailable,
+    ),
+  })).sort((first, second) =>
     first.itemsName.localeCompare(second.itemsName, undefined, { sensitivity: "base" }),
   );
   const categoryOptions = useMemo(
@@ -78,9 +74,10 @@ function Buy({
       getTimestamp(second.checkoutDate) - getTimestamp(first.checkoutDate),
   );
 
-  function getReservedVariantQuantity(productId, variantId) {
+  function getReservedVariantQuantity(productId, variantId, excludedCartKey = null) {
     const key = variantId == null ? "base" : String(variantId);
     return cartItems.reduce((total, cartItem) => {
+      if (cartItem.cartKey === excludedCartKey) return total;
       if (cartItem.isPromo) {
         if (String(cartItem.productId) !== String(productId)) return total;
         const quantityPerBundle =
@@ -105,32 +102,45 @@ function Buy({
     ]));
   }
 
-  function getPromoSelection(deal) {
-    const stored = promoSelections[String(deal.dealId)];
+  function getPromoSelection(deal, cartItem) {
+    const selectionKey = `${cartItem.cartKey}:${deal.id}`;
+    const stored = promoSelections[selectionKey];
     if (stored) return stored;
+    const buyMix = makeMix(deal.variants, 0);
+    const freeMix = makeMix(deal.variants, 0);
+    if (deal.variants.length) {
+      const selectedVariantKey = String(cartItem.variantId ?? deal.variants[0].id);
+      if (buyMix[selectedVariantKey] !== undefined) {
+        buyMix[selectedVariantKey] = deal.buyQuantity;
+        freeMix[selectedVariantKey] = deal.getQuantity;
+      } else {
+        buyMix[String(deal.variants[0].id)] = deal.buyQuantity;
+        freeMix[String(deal.variants[0].id)] = deal.getQuantity;
+      }
+    } else {
+      buyMix.base = deal.buyQuantity;
+      freeMix.base = deal.getQuantity;
+    }
     return {
-      buyMix: makeMix(deal.variants, deal.variants.length ? 0 : deal.buyQuantity),
-      freeMix: makeMix(deal.variants, deal.variants.length ? 0 : deal.getQuantity),
+      buyMix,
+      freeMix,
     };
   }
 
-  function togglePromoSelection(deal) {
-    const key = String(deal.dealId);
+  function togglePromoSelection(cartItem, deal) {
+    const key = `${cartItem.cartKey}:${deal.id}`;
     setExpandedPromoId((current) => current === key ? null : key);
     setPromoSelections((current) => current[key]
       ? current
       : {
         ...current,
-        [key]: {
-          buyMix: makeMix(deal.variants, deal.variants.length ? 0 : deal.buyQuantity),
-          freeMix: makeMix(deal.variants, deal.variants.length ? 0 : deal.getQuantity),
-        },
+        [key]: getPromoSelection(deal, cartItem),
       });
     setMessage("");
   }
 
-  function updatePromoSelection(deal, componentType, variantId, change) {
-    const selection = getPromoSelection(deal);
+  function updatePromoSelection(cartItem, deal, componentType, variantId, change) {
+    const selection = getPromoSelection(deal, cartItem);
     const mixKey = componentType === "buy" ? "buyMix" : "freeMix";
     const expected = componentType === "buy" ? deal.buyQuantity : deal.getQuantity;
     const variantKey = String(variantId ?? "base");
@@ -143,32 +153,49 @@ function Buy({
       return;
     }
 
-    const currentTotalForVariant =
-      Number(selection.buyMix[variantKey] || 0) +
-      Number(selection.freeMix[variantKey] || 0);
-    if (change > 0) {
-      const sourceItem = items.find((item) => String(item.id) === String(deal.productId));
+    const nextQuantity = Math.max(0, currentQuantity + change);
+    const nextMix = { ...selection[mixKey], [variantKey]: nextQuantity };
+    const regularVariantQuantity = cartItems.reduce(
+      (sum, line) => sum + (
+        !line.isPromo &&
+        String(line.id) === String(deal.productId) &&
+        String(line.variantId ?? "base") === variantKey
+          ? line.quantity
+          : 0
+      ),
+      0,
+    );
+    if (mixKey === "buyMix" && nextQuantity > regularVariantQuantity) {
+      return;
+    }
+
+    if (mixKey === "freeMix") {
       const variant = deal.variants.find((choice) => String(choice.id) === variantKey);
+      const sourceItem = items.find((item) => String(item.id) === String(deal.productId));
       const stock = Number(variant?.itemsQuantity ?? sourceItem?.itemsQuantity ?? 0);
-      if (
-        getReservedVariantQuantity(deal.productId, variantId) +
-        currentTotalForVariant >= stock
-      ) {
+      const reservedOutsideRegular = Math.max(
+        0,
+        getReservedVariantQuantity(deal.productId, variant?.id ?? null) - regularVariantQuantity,
+      );
+      const unconvertedRegular =
+        regularVariantQuantity - Number(selection.buyMix[variantKey] || 0);
+      if (reservedOutsideRegular + unconvertedRegular + Number(selection.buyMix[variantKey] || 0) + nextQuantity > stock) {
         setMessage(`Not enough stock for ${variant?.name || sourceItem?.itemsName || "this item"}.`);
         return;
       }
     }
 
     setMessage("");
+    const selectionKey = `${cartItem.cartKey}:${deal.id}`;
     setPromoSelections((current) => {
-      const existing = current[String(deal.dealId)] || selection;
+      const existing = current[selectionKey] || selection;
       return {
         ...current,
-        [String(deal.dealId)]: {
+        [selectionKey]: {
           ...existing,
           [mixKey]: {
             ...existing[mixKey],
-            [variantKey]: Math.max(0, Number(existing[mixKey][variantKey] || 0) + change),
+            [variantKey]: nextMix[variantKey],
           },
         },
       };
@@ -206,35 +233,114 @@ function Buy({
     ));
   }
 
-  function addPromoToCart(item, selection) {
+  function getProductCartQuantity(productId) {
+    return cartItems.reduce(
+      (total, cartItem) => total + (
+        !cartItem.isPromo && String(cartItem.id) === String(productId)
+          ? cartItem.quantity
+          : 0
+      ),
+      0,
+    );
+  }
+
+  function applyPromoToCart(cartItem, deal) {
+    const selection = getPromoSelection(deal, cartItem);
     const buyTotal = Object.values(selection.buyMix).reduce((sum, amount) => sum + Number(amount), 0);
     const freeTotal = Object.values(selection.freeMix).reduce((sum, amount) => sum + Number(amount), 0);
-    if (buyTotal !== item.buyQuantity || freeTotal !== item.getQuantity) {
-      setMessage(`Choose exactly ${item.buyQuantity} paid and ${item.getQuantity} free variant units.`);
-      return;
-    }
-    if (getAvailablePromoBundles(item) < 1) {
-      setMessage(`There is not enough stock to add another ${item.itemsName} bundle.`);
+    if (buyTotal !== deal.buyQuantity || freeTotal !== deal.getQuantity) {
+      setMessage(`Choose exactly ${deal.buyQuantity} paid and ${deal.getQuantity} free variant units.`);
       return;
     }
 
-    const mixSignature = item.variants.length
-      ? item.variants.map((variant) => {
-        const key = String(variant.id);
-        return `${key}:${selection.buyMix[key] || 0}:${selection.freeMix[key] || 0}`;
-      }).join("|")
-      : `base:${selection.buyMix.base}:${selection.freeMix.base}`;
-    const cartKey = `promo:${item.dealId}:${mixSignature}`;
-    setCartItems((current) => {
-      const existing = current.find((cartItem) => cartItem.cartKey === cartKey);
-      if (existing) {
-        return current.map((cartItem) => cartItem.cartKey === cartKey
-          ? { ...cartItem, quantity: cartItem.quantity + 1 }
-          : cartItem);
+    const normalLines = cartItems.filter(
+      (line) => !line.isPromo && String(line.id) === String(deal.productId),
+    );
+    const normalQuantity = normalLines.reduce((total, line) => total + line.quantity, 0);
+    if (normalQuantity < deal.buyQuantity) {
+      setMessage(`Add at least ${deal.buyQuantity} ${cartItem.itemsName} to the cart before applying this promotion.`);
+      return;
+    }
+
+    const normalByVariant = new Map();
+    for (const line of normalLines) {
+      const key = String(line.variantId ?? "base");
+      normalByVariant.set(key, (normalByVariant.get(key) || 0) + line.quantity);
+    }
+    const existingFreeQuantity = cartItems.reduce(
+      (total, line) => total + (
+        line.isPromo && String(line.dealId) === String(deal.id)
+          ? line.quantity * deal.getQuantity
+          : 0
+      ),
+      0,
+    );
+    if (existingFreeQuantity + deal.getQuantity > deal.maxFreeQuantity) {
+      setMessage(`${cartItem.itemsName} exceeds its maximum free quantity per checkout.`);
+      return;
+    }
+
+    const variantKeys = deal.variants.length
+      ? deal.variants.map((variant) => String(variant.id))
+      : ["base"];
+    for (const variantKey of variantKeys) {
+      const paidQuantity = Number(selection.buyMix[variantKey] || 0);
+      const freeQuantity = Number(selection.freeMix[variantKey] || 0);
+      if (paidQuantity > (normalByVariant.get(variantKey) || 0)) {
+        setMessage(`Add the selected paid variants of ${cartItem.itemsName} to the cart before applying this promotion.`);
+        return;
       }
-      return [...current, {
-        ...item,
-        cartKey,
+
+      const variant = deal.variants.find((choice) => String(choice.id) === variantKey);
+      const stock = Number(variant?.itemsQuantity ?? cartItem.itemsQuantity);
+      const reserved = getReservedVariantQuantity(
+        deal.productId,
+        variant?.id ?? null,
+      );
+      const remainingNormal = (normalByVariant.get(variantKey) || 0) - paidQuantity;
+      if (reserved - (normalByVariant.get(variantKey) || 0) + remainingNormal + paidQuantity + freeQuantity > stock) {
+        setMessage(`Not enough stock for ${variant?.name || cartItem.itemsName}.`);
+        return;
+      }
+    }
+
+    const mixSignature = variantKeys.map((key) =>
+      `${key}:${selection.buyMix[key] || 0}:${selection.freeMix[key] || 0}`,
+    ).join("|");
+    const promoCartKey = `promo:${deal.id}:${mixSignature}`;
+    setCartItems((current) => {
+      const remainingPaidByVariant = { ...selection.buyMix };
+      const next = [];
+      for (const line of current) {
+        if (!line.isPromo && String(line.id) === String(deal.productId)) {
+          const variantKey = String(line.variantId ?? "base");
+          const used = Math.min(line.quantity, Number(remainingPaidByVariant[variantKey] || 0));
+          remainingPaidByVariant[variantKey] = Number(remainingPaidByVariant[variantKey] || 0) - used;
+          if (line.quantity > used) next.push({ ...line, quantity: line.quantity - used });
+        } else {
+          next.push(line);
+        }
+      }
+
+      const existing = next.find((line) => line.cartKey === promoCartKey);
+      if (existing) {
+        return next.map((line) => line.cartKey === promoCartKey
+          ? { ...line, quantity: line.quantity + 1 }
+          : line);
+      }
+      return [...next, {
+        ...cartItem,
+        cartKey: promoCartKey,
+        isPromo: true,
+        dealId: deal.id,
+        productId: cartItem.id,
+        productName: cartItem.itemsName,
+        itemsName: cartItem.itemsName,
+        itemsPrice: Number(deal.itemsPrice),
+        buyQuantity: deal.buyQuantity,
+        getQuantity: deal.getQuantity,
+        maxFreeQuantity: deal.maxFreeQuantity,
+        variants: deal.variants,
         quantity: 1,
         buyMix: { ...selection.buyMix },
         freeMix: { ...selection.freeMix },
@@ -245,11 +351,6 @@ function Buy({
   }
 
   function addToCart(item, variantId = null) {
-    if (item.isPromo) {
-      addPromoToCart(item, getPromoSelection(item));
-      return;
-    }
-
     const variant = item.variants?.find(
       (choice) => String(choice.id) === String(variantId),
     );
@@ -461,6 +562,8 @@ function Buy({
       );
       setCheckoutHistory((currentHistory) => [sale, ...currentHistory]);
       setCartItems([]);
+      setPromoSelections({});
+      setExpandedPromoId(null);
       setCustomer("");
       setMessage("Sale completed and inventory updated.");
     } catch (requestError) {
@@ -518,23 +621,12 @@ function Buy({
                 const selectedVariant = variants.find(
                   (variant) => String(variant.id) === String(selectedVariantId),
                 );
-                const stock = Number(
-                  item.isPromo ? item.itemsQuantity : selectedVariant?.itemsQuantity ?? item.itemsQuantity,
-                ) || 0;
+                const stock = Number(selectedVariant?.itemsQuantity ?? item.itemsQuantity) || 0;
                 const totalStock = Number(item.itemsQuantity) || 0;
                 const disabled = stock < 1;
-                const productImage = item.isPromo ? item.image : selectedVariant?.image || item.image;
-                const promoSelection = item.isPromo ? getPromoSelection(item) : null;
-                const isPromoExpanded = item.isPromo && expandedPromoId === String(item.dealId);
-                const buySelected = promoSelection
-                  ? Object.values(promoSelection.buyMix).reduce((sum, amount) => sum + Number(amount), 0)
-                  : 0;
-                const freeSelected = promoSelection
-                  ? Object.values(promoSelection.freeMix).reduce((sum, amount) => sum + Number(amount), 0)
-                  : 0;
-                const selectionComplete = buySelected === item.buyQuantity && freeSelected === item.getQuantity;
+                const productImage = selectedVariant?.image || item.image;
                 return (
-                  <article className={`product-card ${variants.length && !item.isPromo ? "product-card-has-variants" : ""} ${isPromoExpanded ? "product-card-promo-expanded" : ""}`} key={item.catalogKey}>
+                  <article className={`product-card ${variants.length ? "product-card-has-variants" : ""}`} key={item.catalogKey}>
                     <div className={`product-placeholder product-tone-${index % 4}`}>
                       {productImage ? (
                         <img src={productImage} alt="" />
@@ -545,15 +637,14 @@ function Buy({
                     <div className="product-info">
                       <div>
                         <strong>{item.itemsName}</strong>
-                        <small>{item.isPromo ? `Promo bundle · ${stock} available` : `${item.category || "Others"} · ${variants.length
+                        <small>{`${item.category || "Others"} · ${variants.length
                           ? `${totalStock} in stock · ${variants.length} variants`
                           : `${stock} in stock`}`}</small>
-                        {item.isPromo && (
-                          <small>Buy {item.buyQuantity}, get {item.getQuantity} free · Source: {item.productName}</small>
-                        )}
-                        {item.isPromo && item.description && <small>{item.description}</small>}
+                        {item.promotions.map((deal) => (
+                          <small key={deal.id}>Promo: Buy {deal.buyQuantity}, get {deal.getQuantity} free</small>
+                        ))}
                       </div>
-                      {variants.length > 0 && !item.isPromo && (
+                      {variants.length > 0 && (
                         <label className="product-variant-field">
                           <span className="sr-only">Choose a flavor for {item.itemsName}</span>
                           <select
@@ -573,89 +664,15 @@ function Buy({
                         </label>
                       )}
                       <div className="product-price-row">
-                        <b>{item.isPromo ? formatCurrency(item.itemsPrice) : formatItemPrice(item)}</b>
+                        <b>{formatItemPrice(item)}</b>
                         <button
                           type="button"
-                          className={`add-product-button ${item.isPromo ? "promo-config-button" : ""}`}
-                          onClick={() => item.isPromo
-                            ? togglePromoSelection(item)
-                            : addToCart(item, selectedVariant?.id ?? null)}
-                          disabled={disabled || (variants.length > 0 && !item.isPromo && !selectedVariant)}
-                          aria-label={item.isPromo
-                            ? `${isPromoExpanded ? "Close" : "Choose variants for"} ${item.itemsName}`
-                            : `Add ${item.itemsName}${selectedVariant ? ` ${selectedVariant.name}` : ""} to order`}
-                        >{item.isPromo ? (isPromoExpanded ? "−" : "Choose") : "+"}</button>
+                          className="add-product-button"
+                          onClick={() => addToCart(item, selectedVariant?.id ?? null)}
+                          disabled={disabled || (variants.length > 0 && !selectedVariant)}
+                          aria-label={`Add ${item.itemsName}${selectedVariant ? ` ${selectedVariant.name}` : ""} to order`}
+                        >+</button>
                       </div>
-                      {isPromoExpanded && (
-                        <div className="promo-catalog-selection">
-                          {variants.length ? (
-                            <>
-                              {[
-                                ["buyMix", "Variants to buy", item.buyQuantity],
-                                ["freeMix", "Free variants", item.getQuantity],
-                              ].map(([mixKey, label, expected]) => {
-                                const selectedQuantity = mixKey === "buyMix" ? buySelected : freeSelected;
-                                return (
-                                  <section className="promo-selection-group" key={mixKey}>
-                                    <div className="promo-selection-heading">
-                                      <strong>{label}</strong>
-                                      <small>{selectedQuantity} of {expected} selected</small>
-                                    </div>
-                                    {variants.map((variant) => {
-                                      const variantKey = String(variant.id);
-                                      const quantity = Number(promoSelection[mixKey][variantKey] || 0);
-                                      const pendingVariantQuantity =
-                                        Number(promoSelection.buyMix[variantKey] || 0) +
-                                        Number(promoSelection.freeMix[variantKey] || 0);
-                                      const reserved = getReservedVariantQuantity(item.productId, variant.id);
-                                      const availableStock = Math.max(
-                                        0,
-                                        Number(variant.itemsQuantity) - reserved - pendingVariantQuantity,
-                                      );
-                                      const canIncrease =
-                                        selectedQuantity < expected &&
-                                        reserved + pendingVariantQuantity < Number(variant.itemsQuantity);
-                                      return (
-                                        <div className="promo-selection-row" key={variant.id}>
-                                          <span>{variant.name}<small>{availableStock} available</small></span>
-                                          <div className="quantity-control">
-                                            <button
-                                              type="button"
-                                              onClick={() => updatePromoSelection(item, mixKey === "buyMix" ? "buy" : "free", variant.id, -1)}
-                                              disabled={quantity < 1}
-                                              aria-label={`Remove one ${variant.name} from ${label}`}
-                                            >−</button>
-                                            <span>{quantity}</span>
-                                            <button
-                                              type="button"
-                                              onClick={() => updatePromoSelection(item, mixKey === "buyMix" ? "buy" : "free", variant.id, 1)}
-                                              disabled={!canIncrease}
-                                              aria-label={`Add one ${variant.name} to ${label}`}
-                                            >+</button>
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </section>
-                                );
-                              })}
-                            </>
-                          ) : (
-                            <div className="promo-fixed-components">
-                              <span>Buy {item.buyQuantity} × {item.productName}</span>
-                              <span>Get {item.getQuantity} × {item.productName} free</span>
-                            </div>
-                          )}
-                          <GenericButton
-                            className="promo-confirm-button"
-                            type="button"
-                            disabled={!selectionComplete || getAvailablePromoBundles(item) < 1}
-                            onClick={() => addPromoToCart(item, promoSelection)}
-                          >
-                            Add bundle to order
-                          </GenericButton>
-                        </div>
-                      )}
                     </div>
                   </article>
                 );
@@ -666,7 +683,7 @@ function Buy({
               className="catalog-empty"
               icon="＋"
               title={catalogItems.length ? "No items match your search" : "No items to sell yet"}
-              description={catalogItems.length ? "Try another search or category." : "Add items or promo bundles to start a sale."}
+              description={catalogItems.length ? "Try another search or category." : "Add items to start a sale."}
             >
               {!catalogItems.length && (
                 <GenericButton variant="secondary" onClick={() => setPage("items")}>
@@ -680,46 +697,169 @@ function Buy({
         <form className="order-panel panel-card" onSubmit={handleCheckout}>
           <div className="order-panel-heading">
             <div><h3>Current order</h3><span>{totalQuantityWithFree} {totalQuantityWithFree === 1 ? "item" : "items"}</span></div>
-            {!!cartItems.length && <button className="text-button text-button-subtle" type="button" onClick={() => { setCartItems([]); setMessage(""); }}>Clear</button>}
+            {!!cartItems.length && <button className="text-button text-button-subtle" type="button" onClick={() => { setCartItems([]); setPromoSelections({}); setExpandedPromoId(null); setMessage(""); }}>Clear</button>}
           </div>
           <div className="cart-line-items">
-            {cartItems.length ? cartItems.map((item) => (
-            <div className="cart-line" key={item.cartKey}>
-                {item.image ? (
-                  <img className="cart-item-avatar cart-item-image" src={item.image} alt="" />
-                ) : (
-                  <div className="cart-item-avatar">{item.itemsName.slice(0, 2).toUpperCase()}</div>
-                )}
-                <div className="cart-item-detail">
-                  <strong>{item.itemsName}</strong>
-                  {!item.isPromo && item.variantName && (
-                    <small className="cart-item-variant">Variant: {item.variantName}</small>
+            {cartItems.length ? cartItems.map((item) => {
+              const itemPromotions = item.isPromo ? [] : (item.promotions || []);
+              return (
+                <div className="cart-line" key={item.cartKey}>
+                  {item.image ? (
+                    <img className="cart-item-avatar cart-item-image" src={item.image} alt="" />
+                  ) : (
+                    <div className="cart-item-avatar">{item.itemsName.slice(0, 2).toUpperCase()}</div>
                   )}
-                  <small>{formatCurrency(item.itemsPrice)} {item.isPromo ? "per bundle" : "each"}</small>
-                  {item.isPromo && (
-                    <div className="promo-cart-components">
-                      <small>Buy: {formatPromoMix(item, item.buyMix)}</small>
-                      <small>Get free: {formatPromoMix(item, item.freeMix)}</small>
+                  <div className="cart-item-detail">
+                    <strong>{item.itemsName}</strong>
+                    {!item.isPromo && item.variantName && (
+                      <small className="cart-item-variant">Variant: {item.variantName}</small>
+                    )}
+                    <small>{formatCurrency(item.itemsPrice)} {item.isPromo ? "per bundle" : "each"}</small>
+                    {item.isPromo && (
+                      <div className="promo-cart-components">
+                        <small>Buy: {formatPromoMix(item, item.buyMix)}</small>
+                        <small>Get free: {formatPromoMix(item, item.freeMix)}</small>
+                      </div>
+                    )}
+                    {!item.isPromo && itemPromotions.map((deal) => {
+                      const selectionKey = `${item.cartKey}:${deal.id}`;
+                      const selection = getPromoSelection(deal, item);
+                      const isExpanded = expandedPromoId === selectionKey;
+                      const buySelected = Object.values(selection.buyMix)
+                        .reduce((sum, amount) => sum + Number(amount), 0);
+                      const freeSelected = Object.values(selection.freeMix)
+                        .reduce((sum, amount) => sum + Number(amount), 0);
+                      const selectionComplete =
+                        buySelected === deal.buyQuantity && freeSelected === deal.getQuantity;
+                      return (
+                        <div className="cart-promo-offer" key={deal.id}>
+                          <small>
+                            Promotion: Buy {deal.buyQuantity}, get {deal.getQuantity} free · Bundle price {formatCurrency(deal.itemsPrice)}
+                          </small>
+                          <button
+                            className="text-button"
+                            type="button"
+                            onClick={() => togglePromoSelection(item, deal)}
+                          >
+                            {isExpanded ? "Cancel" : "Choose promotion"}
+                          </button>
+                          {isExpanded && (
+                            <div className="promo-catalog-selection">
+                              {deal.variants.length ? (
+                                <>
+                                  {[
+                                    ["buyMix", "Variants to buy", deal.buyQuantity],
+                                    ["freeMix", "Free variants", deal.getQuantity],
+                                  ].map(([mixKey, label, expected]) => {
+                                    const selectedQuantity = mixKey === "buyMix" ? buySelected : freeSelected;
+                                    return (
+                                      <section className="promo-selection-group" key={mixKey}>
+                                        <div className="promo-selection-heading">
+                                          <strong>{label}</strong>
+                                          <small>{selectedQuantity} of {expected} selected</small>
+                                        </div>
+                                        {deal.variants.map((variant) => {
+                                          const variantKey = String(variant.id);
+                                          const quantity = Number(selection[mixKey][variantKey] || 0);
+                                          const pendingVariantQuantity =
+                                            Number(selection.buyMix[variantKey] || 0) +
+                                            Number(selection.freeMix[variantKey] || 0);
+                                          const regularVariantQuantity = cartItems.reduce(
+                                            (total, line) => total + (
+                                              !line.isPromo &&
+                                              String(line.id) === String(item.id) &&
+                                              String(line.variantId ?? "base") === variantKey
+                                                ? line.quantity
+                                                : 0
+                                            ),
+                                            0,
+                                          );
+                                          const reserved = getReservedVariantQuantity(item.id, variant.id);
+                                          const reservedOutsideRegular = Math.max(
+                                            0,
+                                            reserved - regularVariantQuantity,
+                                          );
+                                          const unconvertedRegular =
+                                            regularVariantQuantity - Number(selection.buyMix[variantKey] || 0);
+                                          const stockAvailable = Math.max(
+                                            0,
+                                            Number(variant.itemsQuantity) -
+                                            reservedOutsideRegular -
+                                            unconvertedRegular -
+                                            pendingVariantQuantity,
+                                          );
+                                          const canIncrease = selectedQuantity < expected && (
+                                            mixKey === "buyMix"
+                                              ? quantity < regularVariantQuantity
+                                              : reservedOutsideRegular +
+                                                unconvertedRegular +
+                                                pendingVariantQuantity <
+                                                  Number(variant.itemsQuantity)
+                                          );
+                                          return (
+                                            <div className="promo-selection-row" key={variant.id}>
+                                              <span>{variant.name}<small>{stockAvailable} available</small></span>
+                                              <div className="quantity-control">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => updatePromoSelection(item, deal, mixKey === "buyMix" ? "buy" : "free", variant.id, -1)}
+                                                  disabled={quantity < 1}
+                                                  aria-label={`Remove one ${variant.name} from ${label}`}
+                                                >−</button>
+                                                <span>{quantity}</span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => updatePromoSelection(item, deal, mixKey === "buyMix" ? "buy" : "free", variant.id, 1)}
+                                                  disabled={!canIncrease}
+                                                  aria-label={`Add one ${variant.name} to ${label}`}
+                                                >+</button>
+                                              </div>
+                                            </div>
+                                          );
+                                        })}
+                                      </section>
+                                    );
+                                  })}
+                                </>
+                              ) : (
+                                <div className="promo-fixed-components">
+                                  <span>Buy {deal.buyQuantity} × {item.itemsName}</span>
+                                  <span>Get {deal.getQuantity} × {item.itemsName} free</span>
+                                </div>
+                              )}
+                              {getProductCartQuantity(item.id) < deal.buyQuantity && (
+                                <small>Add {deal.buyQuantity - getProductCartQuantity(item.id)} more to apply this promotion.</small>
+                              )}
+                              <GenericButton
+                                className="promo-confirm-button"
+                                type="button"
+                                disabled={!selectionComplete || getProductCartQuantity(item.id) < deal.buyQuantity}
+                                onClick={() => applyPromoToCart(item, deal)}
+                              >
+                                Apply promotion
+                              </GenericButton>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    <div className="quantity-control">
+                      <button type="button" onClick={() => updateCartQuantity(item.cartKey, -1)} aria-label={`Remove one ${item.itemsName}`}>−</button>
+                      <span>{item.quantity}</span>
+                      <button
+                        type="button"
+                        onClick={() => addToCart(item, item.variantId)}
+                        disabled={getReservedVariantQuantity(item.id, item.variantId) >= Number(item.itemsQuantity)}
+                        aria-label={`Add one ${item.itemsName}`}
+                      >+</button>
                     </div>
-                  )}
-                  <div className="quantity-control">
-                    <button type="button" onClick={() => updateCartQuantity(item.cartKey, -1)} aria-label={`Remove one ${item.itemsName}`}>−</button>
-                    <span>{item.quantity}</span>
-                    <button
-                      type="button"
-                      onClick={() => item.isPromo
-                        ? updateCartQuantity(item.cartKey, 1)
-                        : addToCart(item, item.variantId)}
-                      disabled={item.isPromo ? getAvailablePromoBundles(item) < 1 : getReservedVariantQuantity(item.id, item.variantId) >= Number(item.itemsQuantity)}
-                      aria-label={`Add one ${item.itemsName}`}
-                    >+</button>
                   </div>
+                  <strong className="cart-line-total">
+                    {formatCurrency(item.itemsPrice * item.quantity)}
+                  </strong>
                 </div>
-                <strong className="cart-line-total">
-                  {formatCurrency(item.itemsPrice * item.quantity)}
-                </strong>
-              </div>
-            )) : (
+              );
+            }) : (
               <div className="cart-empty">Your cart is empty. Select an item to add it to this order.</div>
             )}
           </div>

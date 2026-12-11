@@ -185,7 +185,7 @@ function dealResponse(row) {
     id: row.deal_id,
     productId: row.product_id,
     productName: row.product_name,
-    itemsName: row.promo_name,
+    itemsName: row.product_name,
     sku: row.promo_sku || '',
     description: row.promo_description || '',
     image: row.promo_image_url || '',
@@ -963,6 +963,9 @@ app.post('/api/products', requireAuth, asyncRoute(async (request, response) => {
   if (description.length > 60000) {
     throw new HttpError(400, 'Description is too long.');
   }
+  if (!sku) {
+    throw new HttpError(400, 'SKU is required.');
+  }
   if (sku.length > 64) {
     throw new HttpError(400, 'SKU must be 64 characters or fewer.');
   }
@@ -1129,10 +1132,6 @@ app.put('/api/products/:productId', requireAuth, asyncRoute(async (request, resp
         : Number(existingRows[0].unit_price);
 
     if (hasVariantsField) {
-      await connection.execute(
-        'DELETE FROM deals WHERE account_id = ? AND product_id = ?',
-        [request.accountId, productId],
-      );
       await connection.execute(
         'DELETE FROM product_variants WHERE account_id = ? AND product_id = ?',
         [request.accountId, productId],
@@ -1309,7 +1308,7 @@ app.post('/api/sales', requireAuth, asyncRoute(async (request, response) => {
       [dealRows] = await connection.execute(
         `SELECT d.deal_id, d.product_id, p.name AS product_name, p.stock_quantity,
                 d.buy_quantity, d.get_quantity, d.max_free_quantity,
-                d.is_active, d.starts_on, d.ends_on, d.promo_name,
+                d.is_active, d.starts_on, d.ends_on,
                 d.promo_unit_price,
                 CASE
                   WHEN d.is_active = 1
@@ -1465,7 +1464,7 @@ app.post('/api/sales', requireAuth, asyncRoute(async (request, response) => {
       }
       saleItems.push({
         productId: deal.product_id,
-        productName: deal.promo_name,
+        productName: deal.product_name,
         variantId: null,
         variantName: null,
         price: Number(deal.promo_unit_price),

@@ -2,7 +2,6 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import sukingPinoyLogo from "./assets/suking-pinoy-logo.png";
 import Buy from "./Buy";
 import Sell from "./Sell";
-import Deals from "./Deals";
 import Welcome from "./Welcome";
 import Login from "./Login";
 import Profile from "./Profile";
@@ -23,7 +22,6 @@ const navigation = [
   { id: "overview", label: "Overview", icon: "overview" },
   { id: "items", label: "Items", icon: "items" },
   { id: "sales", label: "Sales", icon: "sales" },
-  { id: "deals", label: "Deals", icon: "deals" },
   { id: "reports", label: "Reports", icon: "reports" },
 ];
 
@@ -294,7 +292,7 @@ function App() {
             >
               Profile
             </button>
-            {page !== "reports" && page !== "profile" && page !== "deals" && (
+            {page !== "reports" && page !== "profile" && (
               <GenericButton onClick={openAddItem}>
                 <Icon name="plus" size={16} />
                 <span>Add item</span>
@@ -456,6 +454,8 @@ function App() {
               <Sell
                 items={items}
                 setItems={setItems}
+                deals={deals}
+                setDeals={setDeals}
                 categories={categories}
                 setCategories={setCategories}
                 isDrawerOpen={isAddItemOpen}
@@ -473,9 +473,6 @@ function App() {
                 setCheckoutHistory={setCheckoutHistory}
                 categories={categories}
               />
-            )}
-            {page === "deals" && (
-              <Deals items={items} deals={deals} setDeals={setDeals} />
             )}
             {page === "reports" && <Welcome checkoutHistory={checkoutHistory} />}
             {page === "profile" && (

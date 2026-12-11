@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { formatItemPrice } from "./Global/productMetrics";
 import { apiRequest, uploadProductImage } from "./Global/api";
 import Banner from "./Global/Banner";
+import Deals from "./Deals";
 import GenericButton from "./Global/GenericButton";
 import GenericInput from "./Global/GenericInput";
 import ItemsBanner from "./Global/ItemsBanner";
@@ -9,6 +10,8 @@ import ItemsBanner from "./Global/ItemsBanner";
 function Sell({
   items,
   setItems,
+  deals,
+  setDeals,
   categories,
   setCategories,
   isDrawerOpen,
@@ -32,6 +35,7 @@ function Sell({
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const imageInputRef = useRef(null);
   const imageReaderRef = useRef(null);
   const variantImageReadersRef = useRef(new Map());
@@ -100,6 +104,7 @@ function Sell({
     setIsReadingImage(false);
     if (imageInputRef.current) imageInputRef.current.value = "";
     setError("");
+    setNotice("");
   }
 
   function openEditItem(item) {
@@ -281,6 +286,10 @@ function Sell({
         setError("Enter an item name.");
         return;
       }
+      if (!sku.trim()) {
+        setError("Enter a SKU for this item.");
+        return;
+      }
       if (!hasVariants) {
         const numericPrice = Number(price);
         const numericStock = Number(stock);
@@ -364,7 +373,9 @@ function Sell({
 
     setIsSaving(true);
     setError("");
+    setNotice("");
     try {
+      let createdProduct = null;
       const imageUrl = imageFile
         ? (await uploadProductImage(imageFile)).imageUrl
         : image;
@@ -423,9 +434,15 @@ function Sell({
           },
         });
         setItems((current) => [...current, product]);
+        createdProduct = product;
       }
-      resetForm();
-      setIsDrawerOpen(false);
+      if (createdProduct) {
+        openEditItem(createdProduct);
+        setNotice("Item created. Add a promotion below or close this panel.");
+      } else {
+        resetForm();
+        setIsDrawerOpen(false);
+      }
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -637,8 +654,8 @@ function Sell({
                       </div>
                     </div>
                     <label className="form-field">
-                      <span>SKU <small>Optional</small></span>
-                      <GenericInput placeholder="e.g. LDP-041" value={sku} onChange={(event) => setSku(event.target.value)} />
+                      <span>SKU <small>Required</small></span>
+                      <GenericInput maxLength={64} required placeholder="e.g. LDP-041" value={sku} onChange={(event) => setSku(event.target.value)} />
                     </label>
                   </>
                 )}
@@ -782,6 +799,14 @@ function Sell({
                   </div>
                 )}
               </section>
+              {editingItem && (
+                <Deals
+                  item={editingItem}
+                  deals={deals}
+                  setDeals={setDeals}
+                />
+              )}
+              <Banner message={notice} variant="success" />
               <Banner message={error} />
               <div className="drawer-footer">
                 <GenericButton variant="secondary" onClick={() => { resetForm(); setIsDrawerOpen(false); }} disabled={isSaving}>Cancel</GenericButton>

@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { apiRequest, uploadProductImage } from "./Global/api";
+import { apiRequest } from "./Global/api";
 import Banner from "./Global/Banner";
 import GenericButton from "./Global/GenericButton";
 import GenericInput from "./Global/GenericInput";
-import ItemsBanner from "./Global/ItemsBanner";
 
 function getLocalDate() {
   const date = new Date();
@@ -21,81 +20,101 @@ function getDealStatus(deal) {
   return deal.isAvailable ? "Active" : "Unavailable";
 }
 
-function Deals({ items, deals, setDeals }) {
+function Deals({ item, deals, setDeals }) {
+  const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingDealId, setEditingDealId] = useState(null);
-  const [productId, setProductId] = useState(items[0] ? String(items[0].id) : "");
-  const [promoName, setPromoName] = useState("");
-  const [promoSku, setPromoSku] = useState("");
-  const [promoDescription, setPromoDescription] = useState("");
+  const [buyQuantity, setBuyQuantity] = useState("1");
+  const [getQuantity, setGetQuantity] = useState("1");
+  const [maxFreeQuantity, setMaxFreeQuantity] = useState("100");
   const [promoPrice, setPromoPrice] = useState("");
-  const [promoImageUrl, setPromoImageUrl] = useState("");
-  const [promoImageFile, setPromoImageFile] = useState(null);
-  const [buyQuantity, setBuyQuantity] = useState("");
-  const [getQuantity, setGetQuantity] = useState("");
-  const [maxFreeQuantity, setMaxFreeQuantity] = useState("");
   const [startsOn, setStartsOn] = useState("");
   const [endsOn, setEndsOn] = useState("");
   const [error, setError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [updatingDealId, setUpdatingDealId] = useState(null);
+  const itemDeals = deals.filter((deal) => String(deal.productId) === String(item?.id));
 
   function resetForm() {
+    setIsFormOpen(false);
     setEditingDealId(null);
-    setProductId(items[0] ? String(items[0].id) : "");
-    setPromoName("");
-    setPromoSku("");
-    setPromoDescription("");
+    setBuyQuantity("1");
+    setGetQuantity("1");
+    setMaxFreeQuantity("100");
     setPromoPrice("");
-    setPromoImageUrl("");
-    setPromoImageFile(null);
-    setBuyQuantity("");
-    setGetQuantity("");
-    setMaxFreeQuantity("");
     setStartsOn("");
     setEndsOn("");
+    setError("");
   }
 
   function editDeal(deal) {
     setEditingDealId(deal.id);
-    setProductId(String(deal.productId));
-    setPromoName(deal.itemsName);
-    setPromoSku(deal.sku || "");
-    setPromoDescription(deal.description || "");
-    setPromoPrice(String(deal.itemsPrice));
-    setPromoImageUrl(deal.image || "");
-    setPromoImageFile(null);
     setBuyQuantity(String(deal.buyQuantity));
     setGetQuantity(String(deal.getQuantity));
     setMaxFreeQuantity(String(deal.maxFreeQuantity));
+    setPromoPrice(String(deal.itemsPrice));
     setStartsOn(deal.startsOn || "");
     setEndsOn(deal.endsOn || "");
     setError("");
+    setIsFormOpen(true);
   }
 
-  async function handleSubmit(event) {
-    event.preventDefault();
+  async function handleSubmit() {
+    const numericBuyQuantity = Number(buyQuantity);
+    const numericGetQuantity = Number(getQuantity);
+    const numericMaxFreeQuantity = Number(maxFreeQuantity);
+    const numericPromoPrice = Number(promoPrice);
     if (startsOn && endsOn && endsOn < startsOn) {
       setError("The end date must be on or after the start date.");
       return;
     }
-    if (Number(maxFreeQuantity) < Number(getQuantity)) {
+    if (
+      !Number.isSafeInteger(numericBuyQuantity) ||
+      numericBuyQuantity < 1 ||
+      numericBuyQuantity > 4294967295
+    ) {
+      setError("Buy quantity must be a positive whole number.");
+      return;
+    }
+    if (
+      !Number.isSafeInteger(numericGetQuantity) ||
+      numericGetQuantity < 1 ||
+      numericGetQuantity > 4294967295
+    ) {
+      setError("Free quantity must be a positive whole number.");
+      return;
+    }
+    if (
+      !Number.isSafeInteger(numericMaxFreeQuantity) ||
+      numericMaxFreeQuantity < 1 ||
+      numericMaxFreeQuantity > 4294967295
+    ) {
+      setError("Maximum free quantity must be a positive whole number.");
+      return;
+    }
+    if (numericMaxFreeQuantity < numericGetQuantity) {
       setError("Maximum free quantity must allow at least one complete bundle.");
+      return;
+    }
+    if (
+      promoPrice === "" ||
+      !Number.isFinite(numericPromoPrice) ||
+      numericPromoPrice < 0 ||
+      numericPromoPrice > 99999999.99
+    ) {
+      setError("Enter a valid bundle price.");
       return;
     }
 
     setError("");
     setIsSaving(true);
     try {
-      const imageUrl = promoImageFile
-        ? (await uploadProductImage(promoImageFile)).imageUrl
-        : promoImageUrl;
       const payload = {
-        productId: Number(productId),
-        promoName: promoName.trim(),
-        promoSku: promoSku.trim(),
-        promoDescription: promoDescription.trim(),
+        productId: Number(item.id),
+        promoName: item.itemsName,
+        promoSku: "",
+        promoDescription: item.description || "",
         promoPrice: Number(promoPrice),
-        imageUrl: imageUrl || null,
+        imageUrl: item.image || null,
         buyQuantity: Number(buyQuantity),
         getQuantity: Number(getQuantity),
         maxFreeQuantity: Number(maxFreeQuantity),
@@ -135,159 +154,101 @@ function Deals({ items, deals, setDeals }) {
   }
 
   return (
-    <section className="page-content deals-page">
-      <div className="page-intro inventory-intro">
-        <div>
-          <p className="eyebrow">Promotions</p>
-          <h2>Buy more, get more.</h2>
-          <p className="muted">Each deal is a separate sales item with inventory linked to its source item.</p>
-        </div>
+    <section
+      className="item-promotion-manager"
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.preventDefault();
+      }}
+    >
+      <div className="drawer-section-title">
+        <h3>Promotions</h3>
+        <p>Attach buy/get offers to this item. The offer appears in the cart with the bundle price you set.</p>
       </div>
-
-      <section className="panel-card deal-form-panel">
-        <div className="section-heading">
-          <div>
-            <h3>{editingDealId ? "Edit promo item" : "Create a promo item"}</h3>
-            <p>Set the promo item details and the variant quantities required in each bundle.</p>
-          </div>
-        </div>
-        {items.length ? (
-          <form className="deal-form" onSubmit={handleSubmit}>
-            <label className="form-field">
-              <span>Source item</span>
-              <select value={productId} onChange={(event) => setProductId(event.target.value)} required>
-                <option value="" disabled>Select an item</option>
-                {[...items]
-                  .sort((first, second) => first.itemsName.localeCompare(second.itemsName, undefined, { sensitivity: "base" }))
-                  .map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.itemsName}{item.variants?.length ? ` · ${item.variants.length} variants` : ""}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <div className="form-field-row">
-              <label className="form-field">
-                <span>Promo item name</span>
-                <GenericInput value={promoName} onChange={(event) => setPromoName(event.target.value)} maxLength={150} required />
-              </label>
-              <label className="form-field">
-                <span>Promo SKU <small>Optional</small></span>
-                <GenericInput value={promoSku} onChange={(event) => setPromoSku(event.target.value)} maxLength={64} />
-              </label>
-              <label className="form-field">
-                <span>Bundle price</span>
-                <GenericInput type="number" min="0" max="99999999.99" step="0.01" value={promoPrice} onChange={(event) => setPromoPrice(event.target.value)} required />
-              </label>
-            </div>
-            <label className="form-field">
-              <span>Description <small>Optional</small></span>
-              <textarea value={promoDescription} onChange={(event) => setPromoDescription(event.target.value)} maxLength={60000} rows={3} />
-            </label>
-            <label className="form-field">
-              <span>Promo image <small>Optional</small></span>
-              <GenericInput
-                type="file"
-                accept="image/jpeg,image/png,image/webp,image/gif"
-                onChange={(event) => setPromoImageFile(event.target.files?.[0] || null)}
-              />
-              {promoImageUrl && !promoImageFile && <img className="deal-image-preview" src={promoImageUrl} alt="Current promo item" />}
-              {promoImageFile && <span className="muted">{promoImageFile.name}</span>}
-            </label>
-            <div className="form-field-row">
-              <label className="form-field">
-                <span>Buy quantity per bundle</span>
-                <GenericInput type="number" min="1" step="1" value={buyQuantity} onChange={(event) => setBuyQuantity(event.target.value)} required />
-              </label>
-              <label className="form-field">
-                <span>Free quantity per bundle</span>
-                <GenericInput type="number" min="1" step="1" value={getQuantity} onChange={(event) => setGetQuantity(event.target.value)} required />
-              </label>
-              <label className="form-field">
-                <span>Maximum free quantity per checkout</span>
-                <GenericInput type="number" min="1" step="1" value={maxFreeQuantity} onChange={(event) => setMaxFreeQuantity(event.target.value)} required />
-              </label>
-            </div>
-            <div className="form-field-row">
-              <label className="form-field">
-                <span>Start date <small>Optional</small></span>
-                <GenericInput type="date" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} />
-              </label>
-              <label className="form-field">
-                <span>End date <small>Optional</small></span>
-                <GenericInput type="date" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
-              </label>
-            </div>
-            <Banner message={error} />
-            <div className="deal-form-actions">
-              <GenericButton type="submit" disabled={isSaving}>
-                {isSaving ? "Saving..." : editingDealId ? "Save promo item" : "Create promo item"}
-              </GenericButton>
-              {editingDealId && (
-                <GenericButton type="button" variant="secondary" onClick={resetForm}>
-                  Cancel
+      {itemDeals.length > 0 && (
+        <div className="deal-list">
+          {itemDeals.map((deal) => (
+            <article className="deal-card panel-card" key={deal.id}>
+              <div className="deal-card-details">
+                <span className={`deal-status ${deal.isAvailable ? "is-available" : ""}`}>
+                  {getDealStatus(deal)}
+                </span>
+                <h4>Buy {deal.buyQuantity}, get {deal.getQuantity} free</h4>
+                <small>Bundle price: {Number(deal.itemsPrice).toFixed(2)} · Up to {deal.maxFreeQuantity} free per checkout</small>
+                {(deal.startsOn || deal.endsOn) && (
+                  <small>{deal.startsOn || "No start date"} – {deal.endsOn || "No end date"}</small>
+                )}
+              </div>
+              <div className="deal-card-actions">
+                <GenericButton variant="secondary" onClick={() => editDeal(deal)}>Edit</GenericButton>
+                <GenericButton
+                  variant="secondary"
+                  onClick={() => toggleDeal(deal)}
+                  disabled={updatingDealId === deal.id}
+                >
+                  {updatingDealId === deal.id
+                    ? "Saving..."
+                    : deal.isActive ? "Deactivate" : "Activate"}
                 </GenericButton>
-              )}
-            </div>
-          </form>
-        ) : (
-          <ItemsBanner
-            title="Add an item before creating a promo"
-            description="Promo inventory is deducted from the source item and its variants."
-          />
-        )}
-      </section>
-
-      <section className="section-block deals-list">
-        <div className="section-heading">
-          <div>
-            <h3>Your promo items</h3>
-            <p>Promo quantity is the available number of complete bundles from linked stock.</p>
-          </div>
-          <span className="count-pill">{deals.length} {deals.length === 1 ? "promo" : "promos"}</span>
+              </div>
+            </article>
+          ))}
         </div>
-        {deals.length ? (
-          <div className="deal-list">
-            {deals.map((deal) => (
-              <article className="deal-card panel-card" key={deal.id}>
-                {deal.image ? (
-                  <img className="deal-image-preview" src={deal.image} alt="" />
-                ) : null}
-                <div className="deal-card-details">
-                  <span className={`deal-status ${deal.isAvailable ? "is-available" : ""}`}>
-                    {getDealStatus(deal)}
-                  </span>
-                  <h4>{deal.itemsName}</h4>
-                  <p>{deal.productName} · Buy {deal.buyQuantity}, get {deal.getQuantity} free</p>
-                  <small>{deal.sku ? `SKU ${deal.sku} · ` : ""}Bundle price: {Number(deal.itemsPrice).toFixed(2)}</small>
-                  <small>{deal.itemsQuantity} complete bundles available · Up to {deal.maxFreeQuantity} free per checkout</small>
-                  {(deal.startsOn || deal.endsOn) && (
-                    <small>{deal.startsOn || "No start date"} – {deal.endsOn || "No end date"}</small>
-                  )}
-                </div>
-                <div className="deal-card-actions">
-                  <GenericButton variant="secondary" onClick={() => editDeal(deal)}>Edit</GenericButton>
-                  <GenericButton
-                    variant="secondary"
-                    onClick={() => toggleDeal(deal)}
-                    disabled={updatingDealId === deal.id}
-                  >
-                    {updatingDealId === deal.id
-                      ? "Saving..."
-                      : deal.isActive ? "Deactivate" : "Activate"}
-                  </GenericButton>
-                </div>
-              </article>
-            ))}
+      )}
+      {!isFormOpen ? (
+        <GenericButton
+          type="button"
+          variant="secondary"
+          onClick={() => {
+            setError("");
+            setIsFormOpen(true);
+          }}
+        >
+          Add promotion
+        </GenericButton>
+      ) : (
+        <div className="deal-form">
+          <div className="form-field-row">
+            <label className="form-field">
+              <span>Buy quantity</span>
+              <GenericInput type="number" min="1" max="4294967295" step="1" value={buyQuantity} onChange={(event) => setBuyQuantity(event.target.value)} />
+            </label>
+            <label className="form-field">
+              <span>Free quantity</span>
+              <GenericInput type="number" min="1" max="4294967295" step="1" value={getQuantity} onChange={(event) => setGetQuantity(event.target.value)} />
+            </label>
+            <label className="form-field">
+              <span>Maximum free quantity per checkout</span>
+              <GenericInput type="number" min="1" max="4294967295" step="1" value={maxFreeQuantity} onChange={(event) => setMaxFreeQuantity(event.target.value)} />
+            </label>
           </div>
-        ) : (
-          <ItemsBanner
-            className="compact-empty"
-            title="No promo items yet"
-            description="Create a buy/get promo item to offer bundles in the Sales catalog."
-          />
-        )}
-      </section>
+          <label className="form-field">
+            <span>Bundle price</span>
+            <GenericInput type="number" min="0" max="99999999.99" step="0.01" value={promoPrice} onChange={(event) => setPromoPrice(event.target.value)} />
+          </label>
+          <div className="form-field-row">
+            <label className="form-field">
+              <span>Start date <small>Optional</small></span>
+              <GenericInput type="date" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} />
+            </label>
+            <label className="form-field">
+              <span>End date <small>Optional</small></span>
+              <GenericInput type="date" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
+            </label>
+          </div>
+          <Banner message={error} />
+          <div className="deal-form-actions">
+            <GenericButton type="button" onClick={handleSubmit} disabled={isSaving}>
+              {isSaving ? "Saving..." : editingDealId ? "Save promotion" : "Create promotion"}
+            </GenericButton>
+            <GenericButton type="button" variant="secondary" onClick={resetForm}>
+              Cancel
+            </GenericButton>
+          </div>
+        </div>
+      )}
+      {!itemDeals.length && !isFormOpen && (
+        <p className="muted">No promotions on this item yet.</p>
+      )}
     </section>
   );
 }
