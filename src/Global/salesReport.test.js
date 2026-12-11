@@ -59,7 +59,7 @@ test("aggregates in-range sales by product at the recorded sale prices", () => {
   assert.equal(report.totalIncomeCents, 4000);
 });
 
-test("reports sales for each product flavor separately", () => {
+test("reports sales for each product variant separately", () => {
   const report = getSalesReport(
     [{
       checkoutDate: new Date(2026, 2, 10).toISOString(),

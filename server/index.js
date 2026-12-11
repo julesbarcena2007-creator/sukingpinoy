@@ -10,6 +10,10 @@ import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import mysql from 'mysql2/promise';
 import { getAvailableBundleQuantity } from '../src/Global/dealRules.js';
+import {
+  calculatePercentageOff,
+  promotionAppliesToVariant,
+} from '../shared/promotionRules.js';
 
 const requiredEnvironment = [
   'DB_HOST',
@@ -181,9 +185,13 @@ function parseDealComponents(value) {
 }
 
 function dealResponse(row) {
+  const promoType = row.promo_type || 'buy_get';
   return {
     id: row.deal_id,
     productId: row.product_id,
+    promoType,
+    discountPercent: row.discount_percent == null ? null : Number(row.discount_percent),
+    variantName: row.promo_variant_name || null,
     productName: row.product_name,
     itemsName: row.product_name,
     sku: row.promo_sku || '',
@@ -191,12 +199,14 @@ function dealResponse(row) {
     image: row.promo_image_url || '',
     category: row.category_name || 'Others',
     itemsPrice: Number(row.promo_unit_price),
-    itemsQuantity: getAvailableBundleQuantity(
-      Number(row.stock_quantity),
-      Number(row.buy_quantity),
-      Number(row.get_quantity),
-      Number(row.max_free_quantity),
-    ),
+    itemsQuantity: promoType === 'percent_off'
+      ? Number(row.stock_quantity)
+      : getAvailableBundleQuantity(
+        Number(row.stock_quantity),
+        Number(row.buy_quantity),
+        Number(row.get_quantity),
+        Number(row.max_free_quantity),
+      ),
     buyQuantity: Number(row.buy_quantity),
     getQuantity: Number(row.get_quantity),
     maxFreeQuantity: Number(row.max_free_quantity),
@@ -209,17 +219,30 @@ function dealResponse(row) {
 
 function normalizeDeal(body) {
   const productId = Number(body?.productId);
-  const buyQuantity = Number(body?.buyQuantity);
-  const getQuantity = Number(body?.getQuantity);
-  const maxFreeQuantity = Number(body?.maxFreeQuantity);
+  const promoType = body?.promoType == null || body.promoType === ''
+    ? 'buy_get'
+    : body.promoType;
+  const buyQuantity = promoType === 'buy_get' ? Number(body?.buyQuantity) : 0;
+  const getQuantity = promoType === 'buy_get' ? Number(body?.getQuantity) : 0;
+  const maxFreeQuantity = promoType === 'buy_get' ? Number(body?.maxFreeQuantity) : 0;
+  const discountPercent = body?.discountPercent == null || String(body.discountPercent).trim() === ''
+    ? Number.NaN
+    : Number(body.discountPercent);
+  const promoVariantName = body?.variantName == null || body.variantName === ''
+    ? null
+    : typeof body.variantName === 'string'
+      ? body.variantName.trim()
+      : Number.NaN;
   const promoName = typeof body?.promoName === 'string' ? body.promoName.trim() : '';
   const promoSku = typeof body?.promoSku === 'string' ? body.promoSku.trim() : '';
   const promoDescription = typeof body?.promoDescription === 'string'
     ? body.promoDescription.trim()
     : '';
-  const promoUnitPrice = body?.promoPrice == null || String(body.promoPrice).trim() === ''
-    ? Number.NaN
-    : Number(body.promoPrice);
+  const promoUnitPrice = promoType === 'percent_off'
+    ? 0
+    : body?.promoPrice == null || String(body.promoPrice).trim() === ''
+      ? Number.NaN
+      : Number(body.promoPrice);
   const promoImageUrl = body?.imageUrl == null || body.imageUrl === ''
     ? null
     : body.imageUrl;
@@ -233,17 +256,32 @@ function normalizeDeal(body) {
   if (!Number.isSafeInteger(productId) || productId < 1) {
     throw new HttpError(400, 'Choose a valid item for this deal.');
   }
-  if (!Number.isSafeInteger(buyQuantity) || buyQuantity < 1 || buyQuantity > 4294967295) {
-    throw new HttpError(400, 'Buy quantity must be a positive whole number.');
+  if (!['buy_get', 'percent_off'].includes(promoType)) {
+    throw new HttpError(400, 'Choose a valid promotion type.');
   }
-  if (!Number.isSafeInteger(getQuantity) || getQuantity < 1 || getQuantity > 4294967295) {
-    throw new HttpError(400, 'Get quantity must be a positive whole number.');
-  }
-  if (!Number.isSafeInteger(maxFreeQuantity) || maxFreeQuantity < 1 || maxFreeQuantity > 4294967295) {
-    throw new HttpError(400, 'Maximum free quantity must be a positive whole number.');
-  }
-  if (maxFreeQuantity < getQuantity) {
-    throw new HttpError(400, 'Maximum free quantity must allow at least one complete bundle.');
+  if (promoType === 'buy_get') {
+    if (!Number.isSafeInteger(buyQuantity) || buyQuantity < 1 || buyQuantity > 4294967295) {
+      throw new HttpError(400, 'Buy quantity must be a positive whole number.');
+    }
+    if (!Number.isSafeInteger(getQuantity) || getQuantity < 1 || getQuantity > 4294967295) {
+      throw new HttpError(400, 'Get quantity must be a positive whole number.');
+    }
+    if (!Number.isSafeInteger(maxFreeQuantity) || maxFreeQuantity < 1 || maxFreeQuantity > 4294967295) {
+      throw new HttpError(400, 'Maximum free quantity must be a positive whole number.');
+    }
+    if (maxFreeQuantity < getQuantity) {
+      throw new HttpError(400, 'Maximum free quantity must allow at least one complete bundle.');
+    }
+  } else {
+    if (!Number.isFinite(discountPercent) || discountPercent <= 0 || discountPercent > 100) {
+      throw new HttpError(400, 'Discount percentage must be greater than 0 and no more than 100.');
+    }
+    if (
+      Number.isNaN(promoVariantName) ||
+      (promoVariantName !== null && (!promoVariantName || promoVariantName.length > 100))
+    ) {
+      throw new HttpError(400, 'Choose a valid item variant for this percentage promotion.');
+    }
   }
   if (!promoName || promoName.length > 150) {
     throw new HttpError(400, 'Promo item name must be between 1 and 150 characters.');
@@ -281,9 +319,12 @@ function normalizeDeal(body) {
 
   return {
     productId,
+    promoType,
     buyQuantity,
     getQuantity,
     maxFreeQuantity,
+    discountPercent: promoType === 'percent_off' ? discountPercent : null,
+    promoVariantName: promoType === 'percent_off' ? promoVariantName : null,
     startsOn,
     endsOn,
     promoName,
@@ -352,6 +393,7 @@ async function loadDeals(db, accountId) {
             d.buy_quantity, d.get_quantity, d.max_free_quantity,
             d.starts_on, d.ends_on, d.is_active, d.promo_name,
             d.promo_sku, d.promo_description, d.promo_image_url, d.promo_unit_price,
+            d.promo_type, d.discount_percent, d.promo_variant_name,
             CASE
               WHEN d.is_active = 1
                 AND (d.starts_on IS NULL OR d.starts_on <= CURRENT_DATE())
@@ -363,7 +405,7 @@ async function loadDeals(db, accountId) {
        ON p.account_id = d.account_id AND p.product_id = d.product_id
      LEFT JOIN categories c
        ON c.account_id = p.account_id AND c.category_id = p.category_id
-     WHERE d.account_id = ?
+     WHERE d.account_id = ? AND d.is_archived = 0
      ORDER BY d.created_at DESC, d.deal_id DESC`,
     [accountId],
   );
@@ -398,11 +440,26 @@ async function ensurePromoSkuAvailable(db, accountId, sku, excludeDealId = null)
   );
   const [deals] = await db.execute(
     `SELECT deal_id FROM deals
-     WHERE account_id = ? AND promo_sku = ? AND deal_id <> ? LIMIT 1`,
+     WHERE account_id = ? AND promo_sku = ? AND deal_id <> ?
+       AND is_archived = 0 LIMIT 1`,
     [accountId, sku, excludeDealId ?? 0],
   );
   if (products.length || deals.length) {
     throw new HttpError(409, 'That SKU is already used by another item or promo.');
+  }
+}
+
+async function ensurePromoVariantExists(db, accountId, deal) {
+  if (deal.promoType !== 'percent_off' || deal.promoVariantName === null) return;
+  const [variants] = await db.execute(
+    `SELECT variant_id
+     FROM product_variants
+     WHERE account_id = ? AND product_id = ? AND name = ?
+     LIMIT 1`,
+    [accountId, deal.productId, deal.promoVariantName],
+  );
+  if (!variants.length) {
+    throw new HttpError(400, 'The selected variant does not belong to this item.');
   }
 }
 
@@ -697,6 +754,7 @@ app.get('/api/workspace', requireAuth, asyncRoute(async (request, response) => {
         price: Number(row.unit_price),
         isFree: row.deal_id !== null &&
           row.deal_components == null &&
+          Number(row.discount_amount) === 0 &&
           Number(row.unit_price) === 0,
         dealName: row.deal_name || '',
         discountAmount: Number(row.discount_amount),
@@ -739,6 +797,17 @@ app.post('/api/deals', requireAuth, asyncRoute(async (request, response) => {
     if (!products.length) {
       throw new HttpError(404, 'The selected item was not found.');
     }
+    const [existingPromos] = await connection.execute(
+      `SELECT deal_id
+       FROM deals
+       WHERE account_id = ? AND product_id = ? AND is_archived = 0
+       FOR UPDATE`,
+      [request.accountId, deal.productId],
+    );
+    if (existingPromos.length) {
+      throw new HttpError(409, 'This item already has a promotion. Edit its existing promotion.');
+    }
+    await ensurePromoVariantExists(connection, request.accountId, deal);
     await ensurePromoSkuAvailable(
       connection,
       request.accountId,
@@ -748,8 +817,9 @@ app.post('/api/deals', requireAuth, asyncRoute(async (request, response) => {
       `INSERT INTO deals
          (account_id, product_id, buy_quantity, get_quantity, max_free_quantity,
           starts_on, ends_on, is_active, promo_name, promo_sku, promo_description,
-          promo_image_url, promo_unit_price)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+          promo_image_url, promo_unit_price, promo_type, discount_percent,
+          promo_variant_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         request.accountId,
         deal.productId,
@@ -763,6 +833,9 @@ app.post('/api/deals', requireAuth, asyncRoute(async (request, response) => {
         deal.promoDescription || null,
         deal.promoImageUrl,
         deal.promoUnitPrice.toFixed(2),
+        deal.promoType,
+        deal.discountPercent === null ? null : deal.discountPercent.toFixed(2),
+        deal.promoVariantName,
       ],
     );
     dealId = result.insertId;
@@ -775,6 +848,9 @@ app.post('/api/deals', requireAuth, asyncRoute(async (request, response) => {
       } catch (rollbackError) {
         console.error('Failed to roll back deal creation:', rollbackError.message);
       }
+    }
+    if (isDuplicateEntry(error)) {
+      throw new HttpError(409, 'This item already has a promotion. Edit its existing promotion.');
     }
     throw error;
   } finally {
@@ -799,13 +875,15 @@ app.put('/api/deals/:dealId', requireAuth, asyncRoute(async (request, response) 
     await connection.beginTransaction();
     transactionStarted = true;
     const [existingDeals] = await connection.execute(
-      `SELECT deal_id
+      `SELECT deal_id, is_archived
        FROM deals
        WHERE account_id = ? AND deal_id = ?
        FOR UPDATE`,
       [request.accountId, dealId],
     );
-    if (!existingDeals.length) throw new HttpError(404, 'Deal not found.');
+    if (!existingDeals.length || Number(existingDeals[0].is_archived)) {
+      throw new HttpError(404, 'Promotion not found.');
+    }
     const [products] = await connection.execute(
       `SELECT product_id
        FROM products
@@ -816,6 +894,17 @@ app.put('/api/deals/:dealId', requireAuth, asyncRoute(async (request, response) 
     if (!products.length) {
       throw new HttpError(404, 'The selected item was not found.');
     }
+    const [existingTargetPromos] = await connection.execute(
+      `SELECT deal_id
+       FROM deals
+       WHERE account_id = ? AND product_id = ? AND deal_id <> ? AND is_archived = 0
+       FOR UPDATE`,
+      [request.accountId, deal.productId, dealId],
+    );
+    if (existingTargetPromos.length) {
+      throw new HttpError(409, 'This item already has a promotion. Edit its existing promotion.');
+    }
+    await ensurePromoVariantExists(connection, request.accountId, deal);
     await ensurePromoSkuAvailable(
       connection,
       request.accountId,
@@ -826,7 +915,8 @@ app.put('/api/deals/:dealId', requireAuth, asyncRoute(async (request, response) 
       `UPDATE deals
        SET product_id = ?, buy_quantity = ?, get_quantity = ?, max_free_quantity = ?,
            starts_on = ?, ends_on = ?, promo_name = ?, promo_sku = ?,
-           promo_description = ?, promo_image_url = ?, promo_unit_price = ?
+           promo_description = ?, promo_image_url = ?, promo_unit_price = ?,
+           promo_type = ?, discount_percent = ?, promo_variant_name = ?
        WHERE account_id = ? AND deal_id = ?`,
       [
         deal.productId,
@@ -840,6 +930,9 @@ app.put('/api/deals/:dealId', requireAuth, asyncRoute(async (request, response) 
         deal.promoDescription || null,
         deal.promoImageUrl,
         deal.promoUnitPrice.toFixed(2),
+        deal.promoType,
+        deal.discountPercent === null ? null : deal.discountPercent.toFixed(2),
+        deal.promoVariantName,
         request.accountId,
         dealId,
       ],
@@ -853,6 +946,9 @@ app.put('/api/deals/:dealId', requireAuth, asyncRoute(async (request, response) 
       } catch (rollbackError) {
         console.error('Failed to roll back deal update:', rollbackError.message);
       }
+    }
+    if (isDuplicateEntry(error)) {
+      throw new HttpError(409, 'This item already has a promotion. Edit its existing promotion.');
     }
     throw error;
   } finally {
@@ -878,15 +974,15 @@ app.patch('/api/deals/:dealId', requireAuth, asyncRoute(async (request, response
   const [result] = await pool.execute(
     `UPDATE deals
      SET is_active = ?
-     WHERE account_id = ? AND deal_id = ?`,
+     WHERE account_id = ? AND deal_id = ? AND is_archived = 0`,
     [isActive ? 1 : 0, request.accountId, dealId],
   );
   if (!result.affectedRows) {
     const [rows] = await pool.execute(
-      'SELECT deal_id FROM deals WHERE account_id = ? AND deal_id = ?',
+      'SELECT deal_id FROM deals WHERE account_id = ? AND deal_id = ? AND is_archived = 0',
       [request.accountId, dealId],
     );
-    if (!rows.length) throw new HttpError(404, 'Deal not found.');
+    if (!rows.length) throw new HttpError(404, 'Promotion not found.');
   }
 
   const deals = await loadDeals(pool, request.accountId);
@@ -1132,6 +1228,24 @@ app.put('/api/products/:productId', requireAuth, asyncRoute(async (request, resp
         : Number(existingRows[0].unit_price);
 
     if (hasVariantsField) {
+      const [scopedPromos] = await connection.execute(
+        `SELECT promo_variant_name
+         FROM deals
+         WHERE account_id = ? AND product_id = ? AND is_archived = 0
+           AND promo_type = 'percent_off' AND promo_variant_name IS NOT NULL
+         FOR UPDATE`,
+        [request.accountId, productId],
+      );
+      if (scopedPromos.some((promo) =>
+        !variants.some((variant) =>
+          variant.name.toLowerCase() === String(promo.promo_variant_name).toLowerCase(),
+        ),
+      )) {
+        throw new HttpError(
+          409,
+          'A percentage promotion targets a variant being removed or renamed. Update the promotion before changing variants.',
+        );
+      }
       await connection.execute(
         'DELETE FROM product_variants WHERE account_id = ? AND product_id = ?',
         [request.accountId, productId],
@@ -1249,7 +1363,7 @@ app.post('/api/sales', requireAuth, asyncRoute(async (request, response) => {
   if (customerName.length > 150) {
     throw new HttpError(400, 'Customer name must be 150 characters or fewer.');
   }
-  if (!['GCash', 'PayMaya', 'Cash', 'Other'].includes(paymentMethod)) {
+  if (!['GCash', 'Cash', 'Other'].includes(paymentMethod)) {
     throw new HttpError(400, 'Choose a valid payment method.');
   }
   if (!Array.isArray(requestedItems) || requestedItems.length < 1 || requestedItems.length > 100) {
@@ -1309,7 +1423,7 @@ app.post('/api/sales', requireAuth, asyncRoute(async (request, response) => {
         `SELECT d.deal_id, d.product_id, p.name AS product_name, p.stock_quantity,
                 d.buy_quantity, d.get_quantity, d.max_free_quantity,
                 d.is_active, d.starts_on, d.ends_on,
-                d.promo_unit_price,
+                d.promo_unit_price, d.promo_type,
                 CASE
                   WHEN d.is_active = 1
                     AND (d.starts_on IS NULL OR d.starts_on <= CURRENT_DATE())
@@ -1320,6 +1434,7 @@ app.post('/api/sales', requireAuth, asyncRoute(async (request, response) => {
          JOIN products p
            ON p.account_id = d.account_id AND p.product_id = d.product_id
          WHERE d.account_id = ? AND d.deal_id IN (${dealPlaceholders})
+           AND d.is_archived = 0
          FOR UPDATE`,
         [request.accountId, ...requestedDealIds],
       );
@@ -1329,11 +1444,19 @@ app.post('/api/sales', requireAuth, asyncRoute(async (request, response) => {
     }
 
     const dealsById = new Map(dealRows.map((deal) => [deal.deal_id, deal]));
+    const explicitPromoProductIds = new Set();
     for (const dealId of requestedDealIds) {
       const deal = dealsById.get(dealId);
+      if (deal.promo_type !== 'buy_get') {
+        throw new HttpError(400, 'Percentage promotions are applied automatically to eligible items.');
+      }
       if (!Number(deal.is_available)) {
         throw new HttpError(409, 'One of the selected deals is not currently active.');
       }
+      if (explicitPromoProductIds.has(deal.product_id)) {
+        throw new HttpError(409, 'Only one promotion can be applied to an item in a sale.');
+      }
+      explicitPromoProductIds.add(deal.product_id);
     }
 
     const productIds = [...new Set([
@@ -1369,6 +1492,20 @@ app.post('/api/sales', requireAuth, asyncRoute(async (request, response) => {
       variants.push(variant);
       variantsByProductId.set(variant.product_id, variants);
     }
+    const [percentagePromoRows] = await connection.execute(
+      `SELECT deal_id, product_id, discount_percent, promo_variant_name
+       FROM deals
+       WHERE account_id = ? AND is_archived = 0 AND is_active = 1
+         AND promo_type = 'percent_off'
+         AND (starts_on IS NULL OR starts_on <= CURRENT_DATE())
+         AND (ends_on IS NULL OR ends_on >= CURRENT_DATE())
+         AND product_id IN (${placeholders})
+       FOR UPDATE`,
+      [request.accountId, ...productIds],
+    );
+    const percentagePromosByProduct = new Map(
+      percentagePromoRows.map((promo) => [promo.product_id, promo]),
+    );
 
     const saleItems = [];
     const stockByProductVariant = new Map();
@@ -1389,29 +1526,40 @@ app.post('/api/sales', requireAuth, asyncRoute(async (request, response) => {
 
       if (productVariants.length) {
         if (requestedItem.variantId === null) {
-          throw new HttpError(400, `Choose a flavor for ${product.name}.`);
+          throw new HttpError(400, `Choose a variant for ${product.name}.`);
         }
         variant = productVariants.find(
           (choice) => Number(choice.variant_id) === requestedItem.variantId,
         );
         if (!variant) {
-          throw new HttpError(400, `Choose a valid flavor for ${product.name}.`);
+          throw new HttpError(400, `Choose a valid variant for ${product.name}.`);
         }
         unitPrice = Number(variant.unit_price);
       } else if (requestedItem.variantId !== null) {
-        throw new HttpError(400, `${product.name} does not have flavors.`);
+        throw new HttpError(400, `${product.name} does not have variants.`);
       }
 
+      const percentPromo = percentagePromosByProduct.get(requestedItem.productId);
+      if (percentPromo && explicitPromoProductIds.has(requestedItem.productId)) {
+        throw new HttpError(409, 'Only one promotion can be applied to an item in a sale.');
+      }
+      const appliesPercentPromo = percentPromo && promotionAppliesToVariant({
+        promoType: 'percent_off',
+        variantName: percentPromo.promo_variant_name,
+      }, variant?.name ?? null);
+      const discountedPrice = appliesPercentPromo
+        ? calculatePercentageOff(unitPrice, Number(percentPromo.discount_percent))
+        : null;
       const saleItem = {
         productId: requestedItem.productId,
         productName: product.name,
         variantId: variant?.variant_id ?? null,
         variantName: variant?.name ?? null,
-        price: unitPrice,
+        price: discountedPrice?.price ?? unitPrice,
         qty: requestedItem.quantity,
-        dealId: null,
-        dealName: '',
-        discountAmount: 0,
+        dealId: appliesPercentPromo ? percentPromo.deal_id : null,
+        dealName: appliesPercentPromo ? `${Number(percentPromo.discount_percent)}% off` : '',
+        discountAmount: discountedPrice?.discountAmount ?? 0,
         isFree: false,
         dealComponents: null,
       };

@@ -22,10 +22,10 @@ Store profile settings require the migration in
 Apply it to the MySQL database configured in `.env` before deploying this version.
 Existing accounts keep their data and receive the default store name `My Store`.
 
-Product flavor variants require
+Product variants require
 [`server/migrations/003-product-variants.sql`](./server/migrations/003-product-variants.sql).
 Apply it to the same database before deploying this version. Existing products remain
-single-variant items until flavors are added.
+single-variant items until variants are added.
 
 Separate images for product variants require
 [`server/migrations/004-product-variant-images.sql`](./server/migrations/004-product-variant-images.sql).
@@ -35,8 +35,14 @@ Buy/get deals and deal details on sale lines require
 [`server/migrations/005-buy-get-deals.sql`](./server/migrations/005-buy-get-deals.sql).
 Apply it to the same database before deploying this version.
 
-Promo items are separate editable Sales catalog entries whose bundle quantities
-are deducted from their source product and variant inventory. Their metadata and
-sale component snapshots require
+Buy/get promotions are attached to their source product. Their metadata and sale
+component snapshots require
 [`server/migrations/006-promo-catalog-items.sql`](./server/migrations/006-promo-catalog-items.sql).
 Apply it after the earlier deal migration.
+
+Percentage-off promotions, per-variant discount scope, and a single current
+promotion per item require
+[`server/migrations/007-percent-off-promotions.sql`](./server/migrations/007-percent-off-promotions.sql).
+Apply it after the earlier promo migrations. If an item has multiple existing
+promotions, the migration keeps the latest active one (or latest one if none are
+active) and archives the others.

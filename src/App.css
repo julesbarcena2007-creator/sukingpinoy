@@ -1625,9 +1625,22 @@ textarea:focus-visible {
   margin-top: 8px;
 }
 
+.product-price-info {
+  display: grid;
+  gap: 3px;
+}
+
 .product-price-row b {
   color: #333841;
   font-size: 9px;
+}
+
+.product-price-info small {
+  color: #397b55;
+}
+
+.product-price-info s {
+  color: #99999c;
 }
 
 .add-product-button {
@@ -3493,6 +3506,40 @@ textarea:focus-visible {
   gap: 16px;
 }
 
+.promotion-type-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.promotion-type-option {
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid #e8e6e2;
+  border-radius: 10px;
+  color: #454950;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+
+.promotion-type-option.is-selected {
+  border-color: #b89a48;
+  box-shadow: 0 0 0 2px rgb(184 154 72 / 12%);
+}
+
+.promotion-type-option > strong {
+  font-size: 13px;
+}
+
+.promotion-type-option > small,
+.promotion-form-hint {
+  color: #777980;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .item-promotion-manager {
   display: grid;
   gap: 14px;
@@ -3605,12 +3652,21 @@ textarea:focus-visible {
   line-height: 1.4;
 }
 
+.cart-promo-percent {
+  margin-top: 4px;
+  padding: 7px;
+}
+
 .cart-promo-offer > .text-button {
   justify-self: start;
 }
 
 @media (max-width: 760px) {
   .promo-catalog-selection {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .promotion-type-options {
     grid-template-columns: minmax(0, 1fr);
   }
 }

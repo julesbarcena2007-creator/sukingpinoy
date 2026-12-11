@@ -5,7 +5,10 @@ import {
   getTimestamp,
 } from "./Global/salesMetrics";
 import { getAvailableBundleQuantity } from "./Global/dealRules";
-import { formatItemPrice } from "./Global/productMetrics";
+import {
+  calculatePercentageOff,
+  promotionAppliesToVariant,
+} from "../shared/promotionRules.js";
 import { apiRequest } from "./Global/api";
 import Banner from "./Global/Banner";
 import GenericButton from "./Global/GenericButton";
@@ -355,7 +358,7 @@ function Buy({
       (choice) => String(choice.id) === String(variantId),
     );
     if (item.variants?.length && !variant) {
-      setMessage(`Choose a flavor for ${item.itemsName}.`);
+      setMessage(`Choose a variant for ${item.itemsName}.`);
       return;
     }
 
@@ -366,6 +369,13 @@ function Buy({
       return;
     }
 
+    const originalPrice = Number(variant?.itemsPrice ?? item.itemsPrice);
+    const percentPromotion = item.promotions?.find((deal) =>
+      promotionAppliesToVariant(deal, variant?.name ?? null),
+    );
+    const discountedPrice = percentPromotion
+      ? calculatePercentageOff(originalPrice, percentPromotion.discountPercent)
+      : null;
     setMessage("");
     setCartItems((current) => {
       const currentItem = current.find((cartItem) => cartItem.cartKey === cartKey);
@@ -382,7 +392,10 @@ function Buy({
         variantId: variant?.id ?? null,
         variantName: variant?.name || "",
         image: variant?.image || item.image || "",
-        itemsPrice: Number(variant?.itemsPrice ?? item.itemsPrice),
+        itemsPrice: discountedPrice?.price ?? originalPrice,
+        originalPrice,
+        discountAmount: discountedPrice?.discountAmount ?? 0,
+        percentPromotion: percentPromotion || null,
         itemsQuantity: availableStock,
         quantity: 1,
       }];
@@ -542,6 +555,7 @@ function Buy({
             .filter((deduction) => String(deduction.productId) === String(deal.productId))
             .reduce((total, deduction) => total + deduction.quantity, 0);
           if (!quantitySold) return deal;
+          if (deal.promoType === "percent_off") return deal;
           const sourceItem = items.find(
             (item) => String(item.id) === String(deal.productId),
           );
@@ -625,6 +639,13 @@ function Buy({
                 const totalStock = Number(item.itemsQuantity) || 0;
                 const disabled = stock < 1;
                 const productImage = selectedVariant?.image || item.image;
+                const originalPrice = Number(selectedVariant?.itemsPrice ?? item.itemsPrice);
+                const percentPromotion = item.promotions.find((deal) =>
+                  promotionAppliesToVariant(deal, selectedVariant?.name ?? null),
+                );
+                const discountedPrice = percentPromotion
+                  ? calculatePercentageOff(originalPrice, percentPromotion.discountPercent)
+                  : null;
                 return (
                   <article className={`product-card ${variants.length ? "product-card-has-variants" : ""}`} key={item.catalogKey}>
                     <div className={`product-placeholder product-tone-${index % 4}`}>
@@ -641,12 +662,18 @@ function Buy({
                           ? `${totalStock} in stock · ${variants.length} variants`
                           : `${stock} in stock`}`}</small>
                         {item.promotions.map((deal) => (
-                          <small key={deal.id}>Promo: Buy {deal.buyQuantity}, get {deal.getQuantity} free</small>
+                          <small key={deal.id}>
+                            {deal.promoType === "percent_off"
+                              ? `Promo: ${deal.discountPercent}% off${deal.variantName
+                                ? ` · ${deal.variantName} variant`
+                                : variants.length ? " · all variants" : " · all units"}`
+                              : `Promo: Buy ${deal.buyQuantity}, get ${deal.getQuantity} free`}
+                          </small>
                         ))}
                       </div>
                       {variants.length > 0 && (
                         <label className="product-variant-field">
-                          <span className="sr-only">Choose a flavor for {item.itemsName}</span>
+                          <span className="sr-only">Choose a variant for {item.itemsName}</span>
                           <select
                             value={selectedVariant ? String(selectedVariant.id) : ""}
                             onChange={(event) => setSelectedVariantIds((current) => ({
@@ -664,7 +691,14 @@ function Buy({
                         </label>
                       )}
                       <div className="product-price-row">
-                        <b>{formatItemPrice(item)}</b>
+                        <div className="product-price-info">
+                          <b>{formatCurrency(discountedPrice?.price ?? originalPrice)}</b>
+                          {discountedPrice && (
+                            <small>
+                              <s>{formatCurrency(originalPrice)}</s> · {percentPromotion.discountPercent}% off
+                            </small>
+                          )}
+                        </div>
                         <button
                           type="button"
                           className="add-product-button"
@@ -715,6 +749,16 @@ function Buy({
                       <small className="cart-item-variant">Variant: {item.variantName}</small>
                     )}
                     <small>{formatCurrency(item.itemsPrice)} {item.isPromo ? "per bundle" : "each"}</small>
+                    {!item.isPromo && item.percentPromotion && (
+                      <div className="cart-promo-offer cart-promo-percent">
+                        <small>
+                          {item.percentPromotion.discountPercent}% off applied
+                          {item.percentPromotion.variantName
+                            ? ` to ${item.percentPromotion.variantName}`
+                            : item.variants?.length ? " to all variants" : " to all units"} · Saved {formatCurrency(item.discountAmount)} each
+                        </small>
+                      </div>
+                    )}
                     {item.isPromo && (
                       <div className="promo-cart-components">
                         <small>Buy: {formatPromoMix(item, item.buyMix)}</small>
@@ -722,6 +766,7 @@ function Buy({
                       </div>
                     )}
                     {!item.isPromo && itemPromotions.map((deal) => {
+                      if (deal.promoType === "percent_off") return null;
                       const selectionKey = `${item.cartKey}:${deal.id}`;
                       const selection = getPromoSelection(deal, item);
                       const isExpanded = expandedPromoId === selectionKey;
@@ -877,7 +922,7 @@ function Buy({
           <fieldset className="payment-methods">
             <legend>Payment method</legend>
             <div>
-              {["GCash", "PayMaya", "Cash", "Other"].map((method) => (
+              {["GCash", "Cash", "Other"].map((method) => (
                 <button
                   type="button"
                   key={method}

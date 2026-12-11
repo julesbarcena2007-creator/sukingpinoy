@@ -324,7 +324,7 @@ function Sell({
 
     if (hasVariants) {
       if (!variants.length) {
-        setError("Add at least one flavor variant.");
+        setError("Add at least one variant.");
         return;
       }
       const variantNames = new Set();
@@ -523,14 +523,14 @@ function Sell({
                           ) : (
                             <span className={`item-avatar item-tone-${index % 4}`}>{item.itemsName.slice(0, 2).toUpperCase()}</span>
                           )}
-                          <span><strong>{item.itemsName}</strong><small>{[item.sku || "No SKU", item.variants?.length ? `${item.variants.length} flavors` : ""].filter(Boolean).join(" · ")}</small></span>
+                          <span><strong>{item.itemsName}</strong><small>{[item.sku || "No SKU", item.variants?.length ? `${item.variants.length} variants` : ""].filter(Boolean).join(" · ")}</small></span>
                         </div>
                       </td>
                       <td data-label="Category"><span className="category-badge">{item.category || "Uncategorized"}</span></td>
                       <td data-label="Price" className="align-right">{formatItemPrice(item)}</td>
                       <td data-label="Stock" className={`align-right stock-cell ${isLowStock ? "stock-low" : ""}`}>
                         <span className="stock-dot" />{quantity} in stock
-                        {lowVariantCount > 0 && ` · ${lowVariantCount} low flavor${lowVariantCount === 1 ? "" : "s"}`}
+                        {lowVariantCount > 0 && ` · ${lowVariantCount} low-stock variant${lowVariantCount === 1 ? "" : "s"}`}
                       </td>
                       <td data-label="Actions" className="align-right">
                         <div className="inventory-row-actions">
@@ -664,7 +664,7 @@ function Sell({
               <section className="drawer-form-section">
                 <div className="drawer-section-title">
                   <h3>Pricing &amp; inventory</h3>
-                  <p>{editingItem ? "Update the item price, flavors, or stock." : "Set the selling price and available quantity."}</p>
+                  <p>{editingItem ? "Update the item price, variants, or stock." : "Set the selling price and available quantity."}</p>
                 </div>
                 <label className="variant-toggle">
                   <input
@@ -672,11 +672,11 @@ function Sell({
                     checked={hasVariants}
                     onChange={(event) => handleVariantToggle(event.target.checked)}
                   />
-                  <span>{editingItem ? "Add flavor variants to this item" : "This item has flavor variants"}</span>
+                  <span>{editingItem ? "Add variants to this item" : "This item has variants"}</span>
                 </label>
                 {editingItem && !hasVariants && (
                   <p className="variant-toggle-help">
-                    Turn this on to add flavors, prices, and stock to an item already in your inventory.
+                    Turn this on to add variants, prices, and stock to an item already in your inventory.
                   </p>
                 )}
                 {hasVariants ? (
@@ -684,7 +684,7 @@ function Sell({
                     {variants.map((variant, index) => (
                       <div className="variant-editor" key={variant.draftId}>
                         <label className="form-field">
-                          <span>Flavor name</span>
+                          <span>Variant name</span>
                           <GenericInput
                             maxLength={100}
                             placeholder="e.g. Spicy"
@@ -752,7 +752,7 @@ function Sell({
                           onClick={() => removeVariant(variant.draftId)}
                           aria-label={`Remove ${variant.name || `variant ${index + 1}`}`}
                         >
-                          Remove flavor
+                          Remove variant
                         </button>
                       </div>
                     ))}
@@ -761,7 +761,7 @@ function Sell({
                       disabled={variants.length >= 50}
                       onClick={() => setVariants((current) => [...current, createVariantDraft()])}
                     >
-                      Add flavor
+                      Add variant
                     </GenericButton>
                   </div>
                 ) : editingItem ? (
